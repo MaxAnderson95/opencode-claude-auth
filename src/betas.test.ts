@@ -107,6 +107,7 @@ describe("betas", () => {
     const expected: Record<string, string[]> = {
       "claude-fable-5-2": newest,
       "claude-opus-5-5": newest,
+      "claude-opus-5-6": newest,
       "claude-haiku-5-5": newest.filter(
         (beta) => beta !== "fallback-credit-2026-06-01",
       ),

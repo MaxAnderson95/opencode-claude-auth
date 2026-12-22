@@ -44,6 +44,16 @@ export const config: ModelConfig = {
       maxTokens: 128_000,
       adaptiveThinking: true,
     },
+    "opus-5-6": {
+      add: [
+        "per-turn-control-2026-07-01",
+        "mid-conversation-tool-changes-2026-07-01",
+        "inline-tools-2026-09-15",
+        "fallback-credit-2026-06-01",
+      ],
+      maxTokens: 128_000,
+      adaptiveThinking: true,
+    },
     "opus-5-5": {
       add: [
         "per-turn-control-2026-07-01",

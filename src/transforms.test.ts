@@ -354,6 +354,19 @@ describe("transforms", () => {
     })
   })
 
+  it("transformBody keeps Opus 5.6's 128k output limit", () => {
+    const output = transformBody(
+      JSON.stringify({
+        model: "claude-opus-5-6",
+        max_tokens: 128_000,
+        messages: [{ role: "user", content: "hello" }],
+      }),
+    )
+    const parsed = JSON.parse(output as string) as { max_tokens: number }
+
+    assert.equal(parsed.max_tokens, 128_000)
+  })
+
   it("transformBody skips clear_thinking when thinking is disabled", () => {
     const output = transformBody(
       JSON.stringify({
