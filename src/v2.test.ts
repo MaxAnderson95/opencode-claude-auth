@@ -133,6 +133,16 @@ export function __setCredentials(c) {
 type HookCallback = (evt: Record<string, unknown>) => Promise<void> | void
 type TransformCallback = (draft: never) => void
 
+type FakeCredential =
+  | { type: "key"; key: string }
+  | {
+      type: "oauth"
+      methodID: string
+      access: string
+      refresh: string
+      expires: number
+    }
+
 interface FakeCtxOptions {
   activeConnection?: { type: "credential"; id: string; label: string }
   /** Accounts the session-account plugin pinned, by session. Omit when it isn't installed. */
@@ -147,15 +157,9 @@ interface FakeCtxOptions {
         data: { integrationID: string; credentialID: string | null }
       }
   >
-  resolvedCredential?:
-    | { type: "key"; key: string }
-    | {
-        type: "oauth"
-        methodID: string
-        access: string
-        refresh: string
-        expires: number
-      }
+  resolvedCredential?: FakeCredential
+  /** Overrides `resolvedCredential` by connection ID. */
+  credentials?: Record<string, FakeCredential>
 }
 
 function makeCtx(opts: FakeCtxOptions = {}) {
@@ -185,6 +189,7 @@ function makeCtx(opts: FakeCtxOptions = {}) {
             label: "Claude subscription",
           },
         resolve: async (connection: { id: string }) =>
+          opts.credentials?.[connection.id] ??
           opts.resolvedCredential ?? {
             type: "oauth",
             methodID: "claude-subscription",
@@ -481,6 +486,58 @@ describe("v2 http.request hook", () => {
 })
 
 describe("v2 with the session-account plugin", () => {
+  const body = {
+    model: "claude-sonnet-4-6",
+    messages: [{ role: "user", content: "hello" }],
+  }
+  const apiKey = { type: "key", key: "sk-ant-api-key" } as const
+
+  // OpenCode builds the request for the active connection. What leaves must
+  // match the session's account in both credential and wire format.
+  const oauth = { type: "credential", id: "cred_work", label: "Work" } as const
+  const api = { type: "credential", id: "cred_api", label: "API" } as const
+  const home = { type: "credential", id: "cred_home", label: "Home" } as const
+  const cases = [
+    { active: oauth, pinned: undefined, sent: "Bearer token-cred_work" },
+    { active: oauth, pinned: home, sent: "Bearer token-cred_home" },
+    { active: oauth, pinned: api, sent: "sk-ant-api-key" },
+    { active: api, pinned: undefined, sent: "sk-ant-api-key" },
+    { active: api, pinned: home, sent: "Bearer token-cred_home" },
+    { active: api, pinned: api, sent: "sk-ant-api-key" },
+  ]
+  for (const { active, pinned, sent } of cases) {
+    it(`matches credential and format: ${active.label} active, ${pinned?.label ?? "nothing"} pinned`, async () => {
+      const { setupModule } = await loadV2(freshExpiry())
+      const bundle = makeCtx({
+        activeConnection: active,
+        pinnedConnections: pinned ? { ses_test: pinned } : {},
+        credentials: { cred_api: apiKey },
+      })
+      await withSetup(setupModule, bundle, async () => {
+        const request = messagesRequest(body)
+        request.headers.delete("authorization")
+        request.headers.delete("x-api-key")
+        if (active === api) request.headers.set("x-api-key", apiKey.key)
+        else request.headers.set("authorization", "Bearer token-cred_work")
+        const evt = requestEvt(request)
+        await bundle.hooks.get("http.request")!(evt)
+
+        const { headers } = evt.request
+        const subscription = sent.startsWith("Bearer")
+        assert.equal(headers.get("authorization"), subscription ? sent : null)
+        assert.equal(headers.get("x-api-key"), subscription ? null : sent)
+        assert.equal(headers.get("x-app"), subscription ? "cli" : null)
+        assert.equal(
+          new URL(evt.request.url).searchParams.has("beta"),
+          subscription,
+        )
+        const payload = await evt.request.json()
+        if (subscription) assert.notDeepEqual(payload, body)
+        else assert.deepEqual(payload, body)
+      })
+    })
+  }
+
   it("sends each session as its own account and reports that account's quota", async () => {
     const { setupModule } = await loadV2(freshExpiry())
     const bundle = makeCtx({

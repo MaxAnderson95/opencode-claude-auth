@@ -112,8 +112,8 @@ export function toClaudeSessionID(
 export const setup: Plugin.Plugin["setup"] = async (ctx) => {
   initLogger()
 
-  // Subscription OAuth requests need Claude Code's wire format. API-key and
-  // environment connections remain native Anthropic requests.
+  // Whether the active connection is a subscription. A session pinned to
+  // another account can differ, so requests check their own credential.
   let owns = false
   const evaluateOwnership = async (): Promise<void> => {
     try {
@@ -251,7 +251,7 @@ export const setup: Plugin.Plugin["setup"] = async (ctx) => {
   // --- Request rewrite: auth header, beta merge, body transforms ---
   registrations.push(
     await ctx.session.hook("http.request", async (evt) => {
-      if (evt.model.providerID !== "anthropic" || !owns) return
+      if (evt.model.providerID !== "anthropic") return
 
       const requestStartedAt = Date.now()
       const original = evt.request
@@ -260,7 +260,18 @@ export const setup: Plugin.Plugin["setup"] = async (ctx) => {
       const credential = connection
         ? await ctx.integration.connection.resolve(connection)
         : undefined
+      // Only subscriptions need Claude Code's wire format. API-key requests stay
+      // native, but OpenCode built this one with a bearer token instead of a key
+      // if the active connection is a subscription. Decided from the request
+      // because `owns` can lag behind an account switch.
+      if (credential?.type === "key") {
+        if (original.headers.has("x-api-key")) return
+        original.headers.delete("authorization")
+        original.headers.set("x-api-key", credential.key)
+        return
+      }
       if (credential?.type !== "oauth") {
+        if (!owns) return
         log("fetch_no_credentials", { modelId: "unknown" })
         throw new Error(
           "Claude subscription credentials are unavailable. Connect an account through /connect.",

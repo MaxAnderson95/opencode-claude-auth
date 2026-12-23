@@ -89,7 +89,7 @@ The plugin bounds each token exchange to 30 seconds. An abandoned lock becomes a
 
 ## Request behavior
 
-The plugin rewrites Anthropic requests only while the active Anthropic connection is an OAuth credential. An API-key credential or `ANTHROPIC_API_KEY` connection keeps OpenCode's native Anthropic request path.
+The plugin rewrites an Anthropic request only when it uses an OAuth credential. An API-key credential or `ANTHROPIC_API_KEY` connection keeps OpenCode's native Anthropic request path. The choice is made per request, so with the `session-account` plugin one session can use an API key while the active connection is a subscription, and the other way round.
 
 For subscription OAuth requests, the plugin:
 
@@ -98,7 +98,7 @@ For subscription OAuth requests, the plugin:
 - Adds the Claude Code system identity and repairs tool-use adjacency when compaction leaves orphaned tool calls.
 - Translates MCP tool names for Anthropic and reverses the translation in streamed responses.
 - Derives a deterministic `X-Claude-Code-Session-Id` from the OpenCode session and active credential. Different accounts and sessions do not share one process-wide identity.
-- Marks Anthropic model cost as zero in OpenCode while subscription OAuth is active.
+- Marks Anthropic model cost as zero in OpenCode while the active connection is a subscription. OpenCode has one price list for all sessions, so a session pinned to an API key also shows zero.
 - Retries long-context beta failures after removing the rejected beta.
 
 The plugin applies these transforms to Anthropic models supplied by OpenCode's catalog. It does not maintain a separate supported-model list.
