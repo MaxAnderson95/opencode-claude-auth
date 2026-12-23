@@ -101,14 +101,24 @@ const STATUS_SCHEMA = {
   ],
 } as const
 
-/** Carries the active account's status to the TUI status line. */
+/**
+ * Carries quota status to the TUI status line. `status` answers for the
+ * account `sessionID` uses, or the active account without one. `changed` says
+ * some account's status changed, so clients ask again.
+ */
 export const UsageLimitRpc = {
   id: "opencode-claude-auth.usage-limit",
   methods: {
-    status: { input: { type: "object" }, output: STATUS_SCHEMA },
+    status: {
+      input: {
+        type: "object",
+        properties: { sessionID: { type: "string" } },
+      },
+      output: STATUS_SCHEMA,
+    },
   },
   events: {
-    changed: { schema: STATUS_SCHEMA },
+    changed: { schema: { type: "object" } },
   },
 } as const satisfies Rpc.PortableDefinition
 

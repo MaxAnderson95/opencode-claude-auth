@@ -34,6 +34,14 @@ type ActiveConnection = Awaited<
   ReturnType<Plugin.Context["integration"]["connection"]["active"]>
 >
 
+// The optional session-account plugin can pin one session to another saved
+// account. Without it every session uses the active connection.
+const SessionAccountRpc = {
+  id: "session-account",
+  methods: { connection: { input: { type: "object" }, output: {} } },
+  events: {},
+} as const
+
 function accountID(connection: ActiveConnection): string {
   return connection?.type === "credential" ? connection.id : "oauth"
 }
@@ -166,18 +174,31 @@ export const setup: Plugin.Plugin["setup"] = async (ctx) => {
     }),
   )
 
-  const activeAccount = async () =>
-    accountID(await ctx.integration.connection.active(INTEGRATION_ID))
+  const connectionFor = async (
+    sessionID: string | undefined,
+  ): Promise<ActiveConnection> => {
+    const pinned = sessionID
+      ? await ctx
+          .rpc(SessionAccountRpc)
+          .connection({ sessionID, integrationID: INTEGRATION_ID })
+          .catch(() => null)
+      : null
+    return (
+      (pinned as ActiveConnection | null) ??
+      ctx.integration.connection.active(INTEGRATION_ID)
+    )
+  }
   const usageLimitRpc = await ctx.rpc.register(UsageLimitRpc, {
-    status: async () => usageLimits.status(await activeAccount()),
+    status: async (input) => {
+      const { sessionID } = input as { sessionID?: string }
+      return usageLimits.status(accountID(await connectionFor(sessionID)))
+    },
   })
   registrations.push(usageLimitRpc)
   const publishUsageLimit = async (account: string): Promise<void> => {
     try {
-      if (account !== (await activeAccount())) return
-      const status = usageLimits.status(account)
-      log("usage_limit_status", { ...status })
-      await usageLimitRpc.events.emit("changed", status)
+      log("usage_limit_status", { account, ...usageLimits.status(account) })
+      await usageLimitRpc.events.emit("changed", {})
     } catch (err) {
       log("usage_limit_emit_failed", {
         error: err instanceof Error ? err.message : String(err),
@@ -235,7 +256,7 @@ export const setup: Plugin.Plugin["setup"] = async (ctx) => {
       const requestStartedAt = Date.now()
       const original = evt.request
 
-      const connection = await ctx.integration.connection.active(INTEGRATION_ID)
+      const connection = await connectionFor(evt.sessionID)
       const credential = connection
         ? await ctx.integration.connection.resolve(connection)
         : undefined
@@ -350,8 +371,7 @@ export const setup: Plugin.Plugin["setup"] = async (ctx) => {
           3,
           async (input, init) => {
             // Re-resolve on every attempt so a refreshed token is used.
-            const connection =
-              await ctx.integration.connection.active(INTEGRATION_ID)
+            const connection = await connectionFor(evt.sessionID)
             const credential = connection
               ? await ctx.integration.connection.resolve(connection)
               : undefined
@@ -472,8 +492,8 @@ export const setup: Plugin.Plugin["setup"] = async (ctx) => {
           ) {
             await evaluateOwnership()
             await ctx.model.reload()
-            // The TUI shows the active account's quota, which just changed.
-            await publishUsageLimit(await activeAccount())
+            // Sessions on the active account now show another account's quota.
+            await publishUsageLimit(accountID(await connectionFor(undefined)))
           }
         }
       } catch (error) {

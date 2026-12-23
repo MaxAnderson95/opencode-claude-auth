@@ -94,17 +94,35 @@ export default Plugin.define({
       },
     })
     const usage = context.client.rpc(UsageLimitRpc)
-    const [status, setStatus] = createSignal<UsageLimitStatus>({ state: "ok" })
+    // Keyed by session, because sessions can use different accounts. The home
+    // screen has no session and uses "".
+    const [statuses, setStatuses] = createSignal<
+      Readonly<Record<string, UsageLimitStatus>>
+    >({})
     const [now, setNow] = createSignal(Date.now())
 
-    // The server validates both payloads against UsageLimitRpc's schema.
-    usage
-      .status({})
-      .then((value) => setStatus(value as UsageLimitStatus))
-      .catch(() => {})
-    const unsubscribe = usage.events.on("changed", (event) => {
-      setStatus(event.data as UsageLimitStatus)
-    })
+    const requested = new Set<string>()
+    const load = (key: string) => {
+      requested.add(key)
+      usage
+        .status(key ? { sessionID: key } : {})
+        // The server validates the payload against UsageLimitRpc's schema.
+        .then((value) =>
+          setStatuses((all) => ({ ...all, [key]: value as UsageLimitStatus })),
+        )
+        .catch(() => {})
+    }
+    const reload = () => requested.forEach(load)
+    const statusFor = (key: string): UsageLimitStatus => {
+      if (!requested.has(key)) load(key)
+      return statuses()[key] ?? { state: "ok" }
+    }
+    const unsubscribe = usage.events.on("changed", reload)
+    // A session's account is stored in its metadata.
+    const unsubscribeMetadata = context.data.on(
+      "session.metadata.updated",
+      reload,
+    )
     // Windows reset without a response to announce it.
     const clock = setInterval(() => setNow(Date.now()), 30_000)
 
@@ -117,7 +135,7 @@ export default Plugin.define({
     ).model
 
     const label = (sessionID: string | undefined) => {
-      const limit = status()
+      const limit = statusFor(sessionID ?? "")
       if (limit.state === "ok") return
       if (limit.resetsAt !== null && now() / 1000 >= limit.resetsAt) return
       const provider =
@@ -168,6 +186,7 @@ export default Plugin.define({
     return () => {
       relogin.dispose()
       unsubscribe()
+      unsubscribeMetadata()
       clearInterval(clock)
     }
   },

@@ -135,6 +135,11 @@ type TransformCallback = (draft: never) => void
 
 interface FakeCtxOptions {
   activeConnection?: { type: "credential"; id: string; label: string }
+  /** Accounts the session-account plugin pinned, by session. Omit when it isn't installed. */
+  pinnedConnections?: Record<
+    string,
+    { type: "credential"; id: string; label: string }
+  >
   events?: Array<
     | { type: "credential.updated"; data: Record<string, never> }
     | {
@@ -161,7 +166,10 @@ function makeCtx(opts: FakeCtxOptions = {}) {
   let eventSubscriptions = 0
   const registration = { dispose: async () => {} }
   const rpcEvents: Array<{ name: string; data: unknown }> = []
-  const rpcHandlers = new Map<string, () => Promise<unknown>>()
+  const rpcHandlers = new Map<
+    string,
+    (input: Record<string, unknown>) => Promise<unknown>
+  >()
 
   const ctx = {
     integration: {
@@ -176,11 +184,14 @@ function makeCtx(opts: FakeCtxOptions = {}) {
             id: "cred_subscription",
             label: "Claude subscription",
           },
-        resolve: async () =>
+        resolve: async (connection: { id: string }) =>
           opts.resolvedCredential ?? {
             type: "oauth",
             methodID: "claude-subscription",
-            access: "token",
+            access:
+              connection.id === "cred_subscription"
+                ? "token"
+                : `token-${connection.id}`,
             refresh: "refresh",
             expires: freshExpiry(),
           },
@@ -209,24 +220,35 @@ function makeCtx(opts: FakeCtxOptions = {}) {
         })()
       },
     },
-    rpc: {
-      register: async (
-        definition: { id: string },
-        handlers: Record<string, () => Promise<unknown>>,
-      ) => {
-        for (const [name, handler] of Object.entries(handlers)) {
-          rpcHandlers.set(`${definition.id}.${name}`, handler)
-        }
-        return {
-          ...registration,
-          events: {
-            emit: async (name: string, data: unknown) => {
-              rpcEvents.push({ name, data })
+    rpc: Object.assign(
+      () => ({
+        connection: async ({ sessionID }: { sessionID: string }) => {
+          if (!opts.pinnedConnections) throw { type: "rpc.unavailable" }
+          return opts.pinnedConnections[sessionID] ?? null
+        },
+      }),
+      {
+        register: async (
+          definition: { id: string },
+          handlers: Record<
+            string,
+            (input: Record<string, unknown>) => Promise<unknown>
+          >,
+        ) => {
+          for (const [name, handler] of Object.entries(handlers)) {
+            rpcHandlers.set(`${definition.id}.${name}`, handler)
+          }
+          return {
+            ...registration,
+            events: {
+              emit: async (name: string, data: unknown) => {
+                rpcEvents.push({ name, data })
+              },
             },
-          },
-        }
+          }
+        },
       },
-    },
+    ),
   }
 
   return {
@@ -454,6 +476,62 @@ describe("v2 http.request hook", () => {
         transform(draft as never)
       }
       assert.deepEqual(updates, [])
+    })
+  })
+})
+
+describe("v2 with the session-account plugin", () => {
+  it("sends each session as its own account and reports that account's quota", async () => {
+    const { setupModule } = await loadV2(freshExpiry())
+    const bundle = makeCtx({
+      pinnedConnections: {
+        ses_pinned: { type: "credential", id: "cred_home", label: "Personal" },
+      },
+    })
+
+    await withSetup(setupModule, bundle, async () => {
+      const send = async (sessionID: string) => {
+        const evt = {
+          ...requestEvt(
+            messagesRequest({
+              model: "claude-sonnet-4-6",
+              messages: [{ role: "user", content: "hello" }],
+            }),
+          ),
+          sessionID,
+          kind: "primary",
+        }
+        await bundle.hooks.get("http.request")!(evt)
+        return evt as typeof evt & { request: Request }
+      }
+      const pinned = await send("ses_pinned")
+      const other = await send("ses_other")
+      assert.equal(
+        pinned.request.headers.get("authorization"),
+        "Bearer token-cred_home",
+      )
+      assert.equal(other.request.headers.get("authorization"), "Bearer token")
+
+      await bundle.hooks.get("http.response")!({
+        ...pinned,
+        response: new Response("", {
+          status: 200,
+          headers: {
+            "anthropic-ratelimit-unified-status": "allowed",
+            "anthropic-ratelimit-unified-5h-utilization": "1",
+            "anthropic-ratelimit-unified-5h-reset": String(
+              Math.floor(Date.now() / 1000) + 3600,
+            ),
+          },
+        }),
+      })
+      const status = bundle.rpcHandlers.get(
+        "opencode-claude-auth.usage-limit.status",
+      )!
+      const state = async (sessionID: string) =>
+        ((await status({ sessionID })) as { state: string }).state
+      assert.equal(await state("ses_pinned"), "exhausted")
+      assert.equal(await state("ses_other"), "ok")
     })
   })
 })
@@ -763,11 +841,11 @@ describe("v2 usage-limit wrap-up", () => {
         resetsAt,
         covered: false,
       }
-      assert.deepEqual(bundle.rpcEvents, [{ name: "changed", data: grace }])
+      assert.deepEqual(bundle.rpcEvents, [{ name: "changed", data: {} }])
       assert.deepEqual(
         await bundle.rpcHandlers.get(
           "opencode-claude-auth.usage-limit.status",
-        )!(),
+        )!({}),
         grace,
       )
 
@@ -829,14 +907,11 @@ describe("v2 usage-limit wrap-up", () => {
         ),
       })
       const exhausted = { state: "exhausted", window: "five_hour", resetsAt }
-      assert.deepEqual(bundle.rpcEvents.at(-1), {
-        name: "changed",
-        data: exhausted,
-      })
+      assert.equal(bundle.rpcEvents.length, 2)
       assert.deepEqual(
         await bundle.rpcHandlers.get(
           "opencode-claude-auth.usage-limit.status",
-        )!(),
+        )!({}),
         exhausted,
       )
     })
