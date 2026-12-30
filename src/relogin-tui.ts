@@ -271,7 +271,12 @@ export function createReloginCommand(
             label: current.label,
             value: credential as typeof account.value,
           }
-          const copy = await store.create({ ...login, activate: false })
+          const copyLabel = `${current.label} (new sign-in)`
+          const copy = await store.create({
+            ...login,
+            label: copyLabel,
+            activate: false,
+          })
           try {
             await store.remove({ credentialID: current.id })
             await store.create({
@@ -283,7 +288,7 @@ export function createReloginCommand(
             if (current.active)
               await store.activate({ credentialID: copy.id }).catch(() => {})
             throw new Error(
-              `The new sign-in is saved as a second account named ${current.label}, because OpenCode couldn't replace the old one. If both are listed, remove the older one. ${message(error)}`,
+              `OpenCode couldn't replace ${current.label}, so the new sign-in is saved as "${copyLabel}". Use that one, and remove "${current.label}" if it is still listed. ${message(error)}`,
               { cause: error },
             )
           }
@@ -291,7 +296,7 @@ export function createReloginCommand(
             .remove({ credentialID: copy.id })
             .catch((error: unknown) => {
               throw new Error(
-                `Saved the new sign-in to ${current.label}, but a copy of it is still listed. Remove the newer copy. ${message(error)}`,
+                `Saved the new sign-in to ${current.label}. Remove its copy, "${copyLabel}", if it is still listed. ${message(error)}`,
               )
             })
         }

@@ -96,7 +96,12 @@ function fixture(
             const { id = "cred_copy", label, value, activate } = input
             calls.push({ method: `create ${id}` })
             attempt(`create ${id}`)
-            assert.equal(label, "Custom Max account")
+            assert.equal(
+              label,
+              id === "cred_copy"
+                ? "Custom Max account (new sign-in)"
+                : "Custom Max account",
+            )
             assert.ok(!stored.has(id))
             stored.set(id, { access: value.access, active: activate })
             return { id }
@@ -287,6 +292,10 @@ for (const [fails, left] of [
     { cred_original: "old-access", cred_copy: "new-access" },
   ],
   ["create cred_original", { cred_copy: "new-access" }],
+  [
+    "remove cred_copy",
+    { cred_copy: "new-access", cred_original: "new-access" },
+  ],
 ] as const) {
   test(`a working login is left when "${fails}" fails during an early renewal`, async () => {
     const { command, calls, stored } = fixture({
@@ -302,9 +311,15 @@ for (const [fails, left] of [
     assert.ok([...stored.values()].at(-1)?.active)
     assert.match(
       JSON.stringify(calls),
-      fails === "create cred_copy"
-        ? /"server is busy"/
-        : /saved as a second account named Custom Max account/,
+      {
+        "create cred_copy": /"server is busy"/,
+        "remove cred_original":
+          /Use that one, and remove \\"Custom Max account\\" if/,
+        "create cred_original":
+          /Use that one, and remove \\"Custom Max account\\" if/,
+        "remove cred_copy":
+          /Remove its copy, \\"Custom Max account \(new sign-in\)\\", if/,
+      }[fails],
     )
   })
 }
