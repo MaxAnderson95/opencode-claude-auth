@@ -9,6 +9,8 @@ function fixture(
     automatic?: boolean
     browserFails?: boolean
     signedIn?: boolean
+    active?: boolean
+    saveFails?: number
     codes?: string[]
     rejectCode?: string
     dismissWaiting?: boolean
@@ -18,19 +20,22 @@ function fixture(
     id: "cred_original",
     integrationID: "anthropic",
     label: "Custom Max account",
-    active: false,
+    active: options.active ?? false,
     value: {
       type: "oauth",
       methodID: "claude-subscription",
       access: "old-access",
       refresh: "old-refresh",
       expires: options.signedIn ? Date.now() + 3_600_000 : 0,
+      metadata: { refreshExpires: Date.UTC(2027, 0, 4, 12) },
     },
   }
   const calls: Array<{ method: string; input?: unknown; options?: unknown }> =
     []
   const statuses: ReloginStatus[] = []
   const prompts: Array<{ description?: string; value?: string }> = []
+  const footers: Array<string | undefined> = []
+  let saveFailures = options.saveFails ?? 0
   const codes = [...(options.codes ?? ["code#state"])]
   let closeStatus: (() => void) | undefined
   let selections = 0
@@ -59,6 +64,7 @@ function fixture(
     },
     commit: async (input: unknown) => {
       calls.push({ method: "commit", input })
+      return options.signedIn ? { credential: { access: "new-access" } } : {}
     },
     cancel: async (input: unknown) => {
       calls.push({ method: "cancel", input })
@@ -70,6 +76,13 @@ function fixture(
       client: {
         rpc: () => rpc,
         credential: {
+          remove: async (input: unknown) => {
+            calls.push({ method: "remove", input })
+          },
+          create: async (input: unknown) => {
+            calls.push({ method: "create", input })
+            if (saveFailures-- > 0) throw new Error("server is busy")
+          },
           list: async () => {
             reads++
             return [
@@ -98,8 +111,10 @@ function fixture(
       },
       ui: {
         dialog: {
-          select: async () => {
+          select: async (input: { options: Array<{ footer?: string }> }) => {
             selections++
+            if (selections === 1)
+              footers.push(...input.options.map((item) => item.footer))
             if (selections === 1)
               return options.cancel === "account" ? undefined : account.id
             return options.cancel === "mode" ? undefined : "manual"
@@ -133,7 +148,7 @@ function fixture(
   )
   const methods = () =>
     calls.map((call) => call.method).filter((method) => method !== "clear")
-  return { command, calls, methods, statuses, prompts }
+  return { command, calls, methods, statuses, prompts, footers }
 }
 
 test("Claude login command targets an existing credential without calling native connect", async () => {
@@ -220,15 +235,44 @@ test("browser launch failure leaves manual login usable", async () => {
   assert.ok(calls.some((call) => call.method === "commit"))
 })
 
-test("an account with a valid token explains why nothing is listed", async () => {
-  const { command, calls } = fixture({ signedIn: true })
+test("an account that still works is renewed under its own ID, name and selection", async () => {
+  const { command, calls, methods, footers } = fixture({
+    signedIn: true,
+    active: true,
+  })
   await command.run()
-  assert.deepEqual(
-    calls.map((call) => call.method),
-    ["toast"],
-  )
+  assert.deepEqual(footers, ["ends Jan 4"])
+  assert.deepEqual(methods(), [
+    "begin",
+    "browser",
+    "complete",
+    "commit",
+    "remove",
+    "create",
+    "invalidate",
+    "toast",
+  ])
+  assert.deepEqual(calls.find((call) => call.method === "remove")?.input, {
+    credentialID: "cred_original",
+  })
+  assert.deepEqual(calls.find((call) => call.method === "create")?.input, {
+    id: "cred_original",
+    integrationID: "anthropic",
+    label: "Custom Max account",
+    value: { access: "new-access" },
+    activate: true,
+  })
+})
+
+test("a failed save is tried again, and then says what to do", async () => {
+  const once = fixture({ signedIn: true, saveFails: 1 })
+  await once.command.run()
+  assert.match(JSON.stringify(once.calls), /Saved the new sign-in/)
+
+  const twice = fixture({ signedIn: true, saveFails: 2 })
+  await twice.command.run()
   assert.match(
-    JSON.stringify(calls[0].input),
-    /Custom Max account is still signed in/,
+    JSON.stringify(twice.calls),
+    /If the account is missing, add it with \/connect\. server is busy/,
   )
 })

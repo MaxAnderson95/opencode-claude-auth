@@ -29,6 +29,8 @@ interface TokenResponse {
   refresh_token?: string
   expires_in?: number
   expires_at?: number
+  /** Seconds until Anthropic ends the sign-in, however often it is refreshed. */
+  refresh_token_expires_in?: number
 }
 
 interface Pkce {
@@ -78,6 +80,35 @@ function expires(data: TokenResponse): number {
     return Math.trunc(data.expires_at)
   }
   return Math.trunc(now + (data.expires_in ?? 36_000) * 1000)
+}
+
+function signInEnd(data: TokenResponse): number | undefined {
+  const seconds = data.refresh_token_expires_in
+  return typeof seconds === "number" && seconds > 0
+    ? Math.trunc(Date.now() + seconds * 1000)
+    : undefined
+}
+
+/** When the sign-in ends, in milliseconds, if Anthropic said so. */
+export function readSignInEnd(
+  credential: Pick<Credential.OAuth, "metadata">,
+): number | undefined {
+  const end = credential.metadata?.refreshExpires
+  return typeof end === "number" ? end : undefined
+}
+
+/** Saves when the sign-in ends as `metadata.refreshExpires`, which Tally reads. */
+export function withSignInEnd(
+  credential: Credential.OAuth,
+  end: number | undefined,
+): Credential.OAuth {
+  if (end === readSignInEnd(credential)) return credential
+  const { refreshExpires: _, ...metadata } = credential.metadata ?? {}
+  return {
+    ...credential,
+    metadata:
+      end === undefined ? metadata : { ...metadata, refreshExpires: end },
+  }
 }
 
 async function token(
@@ -206,13 +237,16 @@ export async function exchangeAuthorizationCode(
       "Anthropic OAuth token response did not include a refresh token",
     )
   }
-  return {
-    type: "oauth",
-    methodID: OAUTH_METHOD_ID as Credential.OAuth["methodID"],
-    access: data.access_token,
-    refresh: data.refresh_token,
-    expires: expires(data),
-  }
+  return withSignInEnd(
+    {
+      type: "oauth",
+      methodID: OAUTH_METHOD_ID as Credential.OAuth["methodID"],
+      access: data.access_token,
+      refresh: data.refresh_token,
+      expires: expires(data),
+    },
+    signInEnd(data),
+  )
 }
 
 export async function refreshCredential(
@@ -227,12 +261,15 @@ export async function refreshCredential(
     },
     fetcher,
   )
-  return {
-    ...credential,
-    access: data.access_token,
-    refresh: data.refresh_token ?? credential.refresh,
-    expires: expires(data),
-  }
+  return withSignInEnd(
+    {
+      ...credential,
+      access: data.access_token,
+      refresh: data.refresh_token ?? credential.refresh,
+      expires: expires(data),
+    },
+    signInEnd(data) ?? readSignInEnd(credential),
+  )
 }
 
 function authorizeManually(): IntegrationOAuthAuthorization {

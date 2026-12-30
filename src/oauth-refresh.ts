@@ -3,6 +3,7 @@ import { setTimeout as delay } from "node:timers/promises"
 import type { Credential, Plugin } from "@opencode/plugin"
 import { acquireRefreshLock } from "./refresh-lock.ts"
 import { log } from "./logger.ts"
+import { readSignInEnd, withSignInEnd } from "./oauth.ts"
 
 const PREFIX = "oauth-refresh/"
 const RESULT_TTL_MS = 60_000
@@ -13,6 +14,7 @@ const WAIT_MS = LOCK_TTL_MS + 5_000
 
 type Storage = Plugin.Context["storage"]
 type Result = Pick<Credential.OAuth, "access" | "refresh" | "expires"> & {
+  signInEnd?: number
   validUntil: number
 }
 
@@ -36,6 +38,9 @@ function result(
       access: value.access,
       refresh: value.refresh,
       expires: value.expires,
+      ...("signInEnd" in value && typeof value.signInEnd === "number"
+        ? { signInEnd: value.signInEnd }
+        : {}),
       validUntil: value.validUntil,
     }
   }
@@ -47,12 +52,15 @@ function fresh(value: Result | undefined): value is Result {
 
 function tokens(credential: Credential.OAuth, value: Result): Credential.OAuth {
   // Account labels and other metadata belong to the caller's credential.
-  return {
-    ...credential,
-    access: value.access,
-    refresh: value.refresh,
-    expires: value.expires,
-  }
+  return withSignInEnd(
+    {
+      ...credential,
+      access: value.access,
+      refresh: value.refresh,
+      expires: value.expires,
+    },
+    value.signInEnd,
+  )
 }
 
 export function createCredentialRefresher(options: {
@@ -105,10 +113,12 @@ export function createCredentialRefresher(options: {
             const latest = result(await options.storage.get(key))
             if (fresh(latest)) return tokens(credential, latest)
             const refreshed = await options.refresh(credential)
+            const signInEnd = readSignInEnd(refreshed)
             const value: Result = {
               access: refreshed.access,
               refresh: refreshed.refresh,
               expires: refreshed.expires,
+              ...(signInEnd === undefined ? {} : { signInEnd }),
               validUntil: Date.now() + RESULT_TTL_MS,
             }
             // Core saves after this callback returns. Publish under the lock

@@ -59,9 +59,9 @@ To connect another subscription, repeat `/connect`. OpenCode stores each account
 
 ### Re-login without adding an account
 
-Run `/claude-login` in the TUI, select an existing named Claude subscription account, and choose `Automatic`, `Paste code`, or `Local callback`. Complete authorization for the same Claude account in the browser; with a browser callback the dialog continues on its own, and a rejected pasted code can be corrected in place. Then choose `Save`. The command keeps the existing OpenCode credential ID, custom name, metadata, and active/inactive selection. It does not add an account or call the native `/connect` flow.
+Run `/claude-login` in the TUI, select an existing named Claude subscription account, and choose `Automatic`, `Paste code`, or `Local callback`. Complete authorization for the same Claude account in the browser; with a browser callback the dialog continues on its own, and a rejected pasted code can be corrected in place. Then choose `Save`. This also works before the sign-in ends: Anthropic ends each one about 30 days after it was made, and the account list shows that date once OpenCode has refreshed the account's token. The date is saved in the credential's metadata as `refreshExpires`. The command keeps the existing OpenCode credential ID, custom name, metadata, and active/inactive selection. It does not add an account or call the native `/connect` flow.
 
-This command requires OpenCode 2.2.6 or later and an expired access token. The picker lists only accounts whose access token has expired; when none have, the command says which accounts are still signed in. OpenCode only saves replacement tokens when it invokes the refresh callback. The plugin completes browser authorization first, then returns the replacement tokens through that callback so OpenCode owns persistence and credential locking.
+This command requires OpenCode 2.2.6 or later. The plugin completes browser authorization first. When the account's token has expired, it returns the new tokens through OpenCode's refresh callback, so OpenCode owns persistence and credential locking. OpenCode doesn't call that for a token that still works, and has no other call that changes one, so the TUI then removes the account and immediately adds it back with the same ID, name and selection. A request sent in that moment can use another account. If adding it back fails twice, the command says so, and `/connect` adds the account again.
 
 The plugin cannot automatically verify which Claude identity an expired legacy credential belonged to. Check the browser account before confirming the update. Cancelling before saving leaves the existing credential untouched. If the account is removed or its tokens change during authorization, the command refuses to apply the replacement. Login attempts expire after five minutes, and cancellation closes local callback listeners.
 
@@ -195,15 +195,15 @@ Use `pnpm run deploy:live` for the final verified deployment rather than copying
 
 ## Troubleshooting
 
-| Symptom                                                  | Action                                                                                                                                                        |
-| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Claude Pro/Max subscription` is missing from `/connect` | Confirm OpenCode loads the `current` plugin directory, deploy again from the source checkout, then restart the service once.                                  |
-| Browser authorization does not complete                  | Confirm the browser can reach the localhost callback and retry `/connect`.                                                                                    |
-| `Claude subscription credentials are unavailable`        | Connect or activate an Anthropic subscription credential through `/connect`.                                                                                  |
-| OAuth refresh fails                                      | Run `/claude-login` to re-authenticate the existing expired account without changing its ID or name. Do not run Claude Code; it is not the credential source. |
-| A quota reset returns 429                                | Wait for the subscription limit to reset or activate another connected account. Long `retry-after` values surface instead of blocking OpenCode for hours.     |
-| Source changes do not appear                             | Run `pnpm run deploy:live`, wait for activation to finish, then run `opencode2 service restart`.                                                              |
-| OpenCode sessions freeze during plugin work              | Stop editing or building in the live plugin directory. Work only in `~/Projects_personal/opencode-claude-auth` and deploy atomically.                         |
+| Symptom                                                  | Action                                                                                                                                                    |
+| -------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Claude Pro/Max subscription` is missing from `/connect` | Confirm OpenCode loads the `current` plugin directory, deploy again from the source checkout, then restart the service once.                              |
+| Browser authorization does not complete                  | Confirm the browser can reach the localhost callback and retry `/connect`.                                                                                |
+| `Claude subscription credentials are unavailable`        | Connect or activate an Anthropic subscription credential through `/connect`.                                                                              |
+| OAuth refresh fails                                      | Run `/claude-login` to re-authenticate the existing account without changing its ID or name. Do not run Claude Code; it is not the credential source.     |
+| A quota reset returns 429                                | Wait for the subscription limit to reset or activate another connected account. Long `retry-after` values surface instead of blocking OpenCode for hours. |
+| Source changes do not appear                             | Run `pnpm run deploy:live`, wait for activation to finish, then run `opencode2 service restart`.                                                          |
+| OpenCode sessions freeze during plugin work              | Stop editing or building in the live plugin directory. Work only in `~/Projects_personal/opencode-claude-auth` and deploy atomically.                     |
 
 ## Development workflow
 

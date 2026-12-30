@@ -1,6 +1,11 @@
 import { randomUUID } from "node:crypto"
 import type { Credential, Plugin } from "@opencode/plugin"
-import { authorize, OAUTH_METHOD_ID } from "./oauth.ts"
+import {
+  authorize,
+  OAUTH_METHOD_ID,
+  readSignInEnd,
+  withSignInEnd,
+} from "./oauth.ts"
 import { credentialFingerprint, type ReloginInput } from "./relogin-rpc.ts"
 
 type Authorization = Awaited<ReturnType<typeof authorize>>
@@ -13,6 +18,22 @@ interface Attempt {
   credential?: Credential.OAuth
   failure?: unknown
   committing: boolean
+}
+
+/** The account's credential with the tokens of a new sign-in. */
+function replace(
+  credential: Credential.OAuth,
+  login: Credential.OAuth,
+): Credential.OAuth {
+  return withSignInEnd(
+    {
+      ...credential,
+      access: login.access,
+      refresh: login.refresh,
+      expires: login.expires,
+    },
+    readSignInEnd(login),
+  )
 }
 
 export function createRelogin(options: {
@@ -59,11 +80,6 @@ export function createRelogin(options: {
 
   return {
     async begin(input: ReloginInput) {
-      if (input.expires > Date.now()) {
-        throw new Error(
-          "This account's access token is still valid. Re-login is available after it expires.",
-        )
-      }
       await connection(input.credentialID)
       if (
         [...attempts.values()].some(
@@ -140,7 +156,11 @@ export function createRelogin(options: {
         throw new Error("Browser authorization has not completed.")
     },
 
-    async commit(id: string) {
+    /**
+     * Saves the new sign-in over the account. OpenCode replaces tokens only when the stored one is about to expire, so
+     * for an account that still works this returns the new credential, and the TUI saves it.
+     */
+    async commit(id: string): Promise<Credential.OAuth | undefined> {
       const attempt = get(id)
       if (attempt.committing)
         throw new Error("This re-login is already being saved.")
@@ -154,14 +174,14 @@ export function createRelogin(options: {
         replacements.set(attempt.input.fingerprint, attempt)
         // Core owns the credential lock, persistence, ID, label and active selection.
         const saved = await options.integration.connection.resolve(target)
-        if (
-          saved?.type !== "oauth" ||
-          saved.access !== attempt.credential.access
-        ) {
-          throw new Error(
-            "The account changed during login. No replacement was applied. Run /claude-login again.",
-          )
+        if (saved?.type === "oauth") {
+          if (saved.access === attempt.credential.access) return undefined
+          if (credentialFingerprint(saved) === attempt.input.fingerprint)
+            return replace(saved, attempt.credential)
         }
+        throw new Error(
+          "The account changed during login. No replacement was applied. Run /claude-login again.",
+        )
       } finally {
         remove(id)
       }
@@ -172,12 +192,7 @@ export function createRelogin(options: {
       if (!attempt?.credential || credential.methodID !== OAUTH_METHOD_ID)
         return
       attempt.abort.signal.throwIfAborted()
-      return {
-        ...credential,
-        access: attempt.credential.access,
-        refresh: attempt.credential.refresh,
-        expires: attempt.credential.expires,
-      }
+      return replace(credential, attempt.credential)
     },
 
     cancel,
