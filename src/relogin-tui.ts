@@ -263,21 +263,35 @@ export function createReloginCommand(
           { location },
         )) as ReloginCommit
         if (credential) {
-          // OpenCode has no call that changes a stored token, so the account is put back under its own ID.
-          const save = () =>
-            context.client.credential.create({
+          // OpenCode has no call that changes a stored token, so the account is replaced under its own ID. A copy of
+          // the new sign-in is saved first, so that a working login exists whichever call fails.
+          const store = context.client.credential
+          const login = {
+            integrationID: current.integrationID,
+            label: current.label,
+            value: credential as typeof account.value,
+          }
+          const copy = await store.create({ ...login, activate: false })
+          try {
+            await store.remove({ credentialID: current.id })
+            await store.create({
+              ...login,
               id: current.id,
-              integrationID: current.integrationID,
-              label: current.label,
-              value: credential as typeof account.value,
               activate: current.active,
             })
-          await context.client.credential.remove({ credentialID: current.id })
-          await save()
-            .catch(save)
+          } catch (error) {
+            if (current.active)
+              await store.activate({ credentialID: copy.id }).catch(() => {})
+            throw new Error(
+              `The new sign-in is saved as a second account named ${current.label}, because OpenCode couldn't replace the old one. If both are listed, remove the older one. ${message(error)}`,
+              { cause: error },
+            )
+          }
+          await store
+            .remove({ credentialID: copy.id })
             .catch((error: unknown) => {
               throw new Error(
-                `Couldn't save the new sign-in to ${current.label}. If the account is missing, add it with /connect. ${message(error)}`,
+                `Saved the new sign-in to ${current.label}, but a copy of it is still listed. Remove the newer copy. ${message(error)}`,
               )
             })
         }
