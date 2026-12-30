@@ -309,22 +309,9 @@ export const setup: Plugin.Plugin["setup"] = async (ctx) => {
         excluded,
       )
       headers.set("X-Claude-Code-Session-Id", claudeSessionID)
-      const transformed = rawBody
+      const body = rawBody
         ? transformBody(ensureSystemIdentity(rawBody))
         : undefined
-      const body =
-        evt.kind === "primary" && typeof transformed === "string"
-          ? usageLimits.annotate(account, evt.sessionID, transformed)
-          : transformed
-
-      if (body !== transformed) {
-        log("usage_limit_annotation", {
-          sessionID: evt.sessionID,
-          account,
-          modelId,
-          quota: usageLimits.status(account),
-        })
-      }
 
       const headerKeys: string[] = []
       headers.forEach((_, key) => {
