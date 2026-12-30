@@ -801,7 +801,7 @@ async function lastContent(evt: Record<string, unknown>) {
   return body.messages.at(-1)!.content
 }
 
-describe("v2 usage-limit wrap-up", () => {
+describe("v2 usage limits", () => {
   it("logs session-correlated quota evidence without secret response headers", async () => {
     const logDir = await mkdtemp(join(tmpdir(), "claude-quota-log-"))
     const logPath = join(logDir, "diagnostics.log")
@@ -861,7 +861,7 @@ describe("v2 usage-limit wrap-up", () => {
     }
   })
 
-  it("publishes grace status and nudges the agent loop, not auxiliary requests", async () => {
+  it("publishes quota status and never tells the model to stop", async () => {
     const { setupModule } = await loadV2(freshExpiry())
     const bundle = makeCtx()
 
@@ -906,7 +906,7 @@ describe("v2 usage-limit wrap-up", () => {
         grace,
       )
 
-      const midTurn = (kind: string) => ({
+      const midTurn = () => ({
         ...requestEvt(
           messagesRequest({
             model: "claude-opus-5-5",
@@ -931,22 +931,13 @@ describe("v2 usage-limit wrap-up", () => {
             ],
           }),
         ),
-        kind,
+        kind: "primary",
       })
-      const title = midTurn("title")
-      await requestHook(title)
-      assert.deepEqual(
-        (await lastContent(title)).map((block) => block.type),
-        ["tool_result"],
-      )
-
-      const primary = midTurn("primary")
+      const primary = midTurn()
       await requestHook(primary)
-      const content = await lastContent(primary)
-      assert.equal(content.at(-1)?.type, "text")
-      assert.match(
-        content.at(-1)?.text ?? "",
-        /^\[Usage limit reached \u2014 grace window active\./,
+      assert.deepEqual(
+        (await lastContent(primary)).map((block) => block.type),
+        ["tool_result"],
       )
       await responseHook({
         ...primary,

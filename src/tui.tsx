@@ -154,7 +154,7 @@ export default Plugin.define({
         sessionID &&
         context.data.session.status(sessionID) === "running"
       ) {
-        return "Usage limit reached · wrapping up"
+        return "Usage limit reached · using grace allowance"
       }
       if (limit.resetsAt === null) return "Usage limit reached"
       const resets = new Date(limit.resetsAt * 1000).toLocaleString([], {
