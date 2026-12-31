@@ -161,8 +161,8 @@ export const setup: Plugin.Plugin["setup"] = async (ctx) => {
       },
       commit: async (input, call) => {
         try {
-          await relogin.commit((input as { id: string }).id)
-          return {}
+          const credential = await relogin.commit((input as { id: string }).id)
+          return (credential ? { credential } : {}) as never
         } catch (error) {
           return call.error("failed", reloginFailure(error), {})
         }

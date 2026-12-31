@@ -9,6 +9,9 @@ function fixture(
     automatic?: boolean
     browserFails?: boolean
     signedIn?: boolean
+    active?: boolean
+    /** The call that fails, such as "remove cred_original". */
+    fails?: string
     codes?: string[]
     rejectCode?: string
     dismissWaiting?: boolean
@@ -18,19 +21,27 @@ function fixture(
     id: "cred_original",
     integrationID: "anthropic",
     label: "Custom Max account",
-    active: false,
+    active: options.active ?? false,
     value: {
       type: "oauth",
       methodID: "claude-subscription",
       access: "old-access",
       refresh: "old-refresh",
       expires: options.signedIn ? Date.now() + 3_600_000 : 0,
+      metadata: { refreshExpires: Date.UTC(2027, 0, 4, 12) },
     },
   }
   const calls: Array<{ method: string; input?: unknown; options?: unknown }> =
     []
   const statuses: ReloginStatus[] = []
   const prompts: Array<{ description?: string; value?: string }> = []
+  const footers: Array<string | undefined> = []
+  const stored = new Map([
+    ["cred_original", { access: "old-access", active: account.active }],
+  ])
+  const attempt = (call: string) => {
+    if (call === options.fails) throw new Error("server is busy")
+  }
   const codes = [...(options.codes ?? ["code#state"])]
   let closeStatus: (() => void) | undefined
   let selections = 0
@@ -59,6 +70,7 @@ function fixture(
     },
     commit: async (input: unknown) => {
       calls.push({ method: "commit", input })
+      return options.signedIn ? { credential: { access: "new-access" } } : {}
     },
     cancel: async (input: unknown) => {
       calls.push({ method: "cancel", input })
@@ -70,6 +82,33 @@ function fixture(
       client: {
         rpc: () => rpc,
         credential: {
+          remove: async ({ credentialID }: { credentialID: string }) => {
+            calls.push({ method: `remove ${credentialID}` })
+            attempt(`remove ${credentialID}`)
+            stored.delete(credentialID)
+          },
+          create: async (input: {
+            id?: string
+            label: string
+            value: { access: string }
+            activate: boolean
+          }) => {
+            const { id = "cred_copy", label, value, activate } = input
+            calls.push({ method: `create ${id}` })
+            attempt(`create ${id}`)
+            assert.equal(
+              label,
+              id === "cred_copy"
+                ? "Custom Max account (new sign-in)"
+                : "Custom Max account",
+            )
+            assert.ok(!stored.has(id))
+            stored.set(id, { access: value.access, active: activate })
+            return { id }
+          },
+          activate: async ({ credentialID }: { credentialID: string }) => {
+            stored.get(credentialID)!.active = true
+          },
           list: async () => {
             reads++
             return [
@@ -98,8 +137,10 @@ function fixture(
       },
       ui: {
         dialog: {
-          select: async () => {
+          select: async (input: { options: Array<{ footer?: string }> }) => {
             selections++
+            if (selections === 1)
+              footers.push(...input.options.map((item) => item.footer))
             if (selections === 1)
               return options.cancel === "account" ? undefined : account.id
             return options.cancel === "mode" ? undefined : "manual"
@@ -133,7 +174,7 @@ function fixture(
   )
   const methods = () =>
     calls.map((call) => call.method).filter((method) => method !== "clear")
-  return { command, calls, methods, statuses, prompts }
+  return { command, calls, methods, statuses, prompts, footers, stored }
 }
 
 test("Claude login command targets an existing credential without calling native connect", async () => {
@@ -220,15 +261,65 @@ test("browser launch failure leaves manual login usable", async () => {
   assert.ok(calls.some((call) => call.method === "commit"))
 })
 
-test("an account with a valid token explains why nothing is listed", async () => {
-  const { command, calls } = fixture({ signedIn: true })
+test("an account that still works is renewed under its own ID, name and selection", async () => {
+  const { command, methods, footers, stored } = fixture({
+    signedIn: true,
+    active: true,
+  })
   await command.run()
-  assert.deepEqual(
-    calls.map((call) => call.method),
-    ["toast"],
-  )
-  assert.match(
-    JSON.stringify(calls[0].input),
-    /Custom Max account is still signed in/,
-  )
+  assert.deepEqual(footers, ["ends Jan 4"])
+  assert.deepEqual(methods(), [
+    "begin",
+    "browser",
+    "complete",
+    "commit",
+    "create cred_copy",
+    "remove cred_original",
+    "create cred_original",
+    "remove cred_copy",
+    "invalidate",
+    "toast",
+  ])
+  assert.deepEqual(Object.fromEntries(stored), {
+    cred_original: { access: "new-access", active: true },
+  })
 })
+
+for (const [fails, left] of [
+  ["create cred_copy", { cred_original: "old-access" }],
+  [
+    "remove cred_original",
+    { cred_original: "old-access", cred_copy: "new-access" },
+  ],
+  ["create cred_original", { cred_copy: "new-access" }],
+  [
+    "remove cred_copy",
+    { cred_copy: "new-access", cred_original: "new-access" },
+  ],
+] as const) {
+  test(`a working login is left when "${fails}" fails during an early renewal`, async () => {
+    const { command, calls, stored } = fixture({
+      signedIn: true,
+      active: true,
+      fails,
+    })
+    await command.run()
+    assert.deepEqual(
+      Object.fromEntries([...stored].map(([id, item]) => [id, item.access])),
+      left,
+    )
+    assert.ok([...stored.values()].at(-1)?.active)
+    assert.match(
+      JSON.stringify(calls),
+      {
+        "create cred_copy": /"server is busy"/,
+        "remove cred_original":
+          /Use that one, and remove \\"Custom Max account\\" if/,
+        "create cred_original":
+          /Use that one, and remove \\"Custom Max account\\" if/,
+        "remove cred_copy":
+          /Remove its copy, \\"Custom Max account \(new sign-in\)\\", if/,
+      }[fails],
+    )
+  })
+}

@@ -225,7 +225,6 @@ test("re-login RPC schemas validate with OpenCode's default JSON Schema compiler
   const input = {
     credentialID: "cred_fixture",
     fingerprint: "0".repeat(64),
-    expires: 0,
     loginMode: "manual",
   }
   assert.deepEqual(decode(ReloginRpc.methods.begin.input, input), input)
@@ -246,6 +245,8 @@ test("re-login RPC schemas validate with OpenCode's default JSON Schema compiler
     decode(method.input, { id: "fixture-attempt" })
     decode(method.output, {})
   }
+  const saved = { credential: { access: "a", metadata: { refreshExpires: 1 } } }
+  assert.deepEqual(decode(ReloginRpc.methods.commit.output, saved), saved)
   decode(ReloginRpc.methods.begin.output, {
     id: "fixture-attempt",
     mode: "code",
@@ -359,7 +360,6 @@ function reloginFixture(t: TestContext, automatic = false) {
     input: {
       credentialID: account.id,
       fingerprint: credentialFingerprint(original),
-      expires: 0,
       loginMode: "manual" as const,
     },
     exchanges: () => exchanges,
@@ -432,15 +432,28 @@ test("re-login does not overwrite credentials refreshed while the browser was op
   assert.equal(fixture.account.value.refresh, "another-refresh")
 })
 
-test("re-login rejects an unexpired or removed account and duplicate attempts", async (t) => {
+test("re-login returns the new credential of an account that still works", async (t) => {
   const fixture = reloginFixture(t)
-  await assert.rejects(
-    fixture.relogin.begin({
-      ...fixture.input,
-      expires: Date.now() + 3_600_000,
-    }),
-    /still valid/,
-  )
+  const working = {
+    ...fixture.original,
+    expires: Date.now() + 3_600_000,
+    metadata: { ...fixture.original.metadata, refreshExpires: 1 },
+  }
+  fixture.account.value = working
+  const attempt = await fixture.relogin.begin({
+    ...fixture.input,
+    fingerprint: credentialFingerprint(working),
+  })
+  await fixture.relogin.complete(attempt.id, "valid#state")
+  assert.deepEqual(await fixture.relogin.commit(attempt.id), {
+    ...fixture.replacement,
+    metadata: fixture.original.metadata,
+  })
+  assert.deepEqual(fixture.account.value, working)
+})
+
+test("re-login rejects a removed account and duplicate attempts", async (t) => {
+  const fixture = reloginFixture(t)
   const attempt = await fixture.relogin.begin(fixture.input)
   await assert.rejects(
     fixture.relogin.begin(fixture.input),
@@ -526,6 +539,48 @@ test("exchangeAuthorizationCode returns a native OpenCode credential", async () 
   assert.equal(credential.access, "access")
   assert.equal(credential.refresh, "refresh")
   assert.ok(credential.expires > Date.now())
+})
+
+const tokenAnswer = (body: object) => async () =>
+  new Response(
+    JSON.stringify({
+      access_token: "access",
+      refresh_token: "refresh",
+      expires_in: 3600,
+      ...body,
+    }),
+  )
+
+const daysLeft = (credential: Credential.OAuth) =>
+  Math.round(
+    (Number(credential.metadata?.refreshExpires) - Date.now()) / 86_400_000,
+  )
+
+test("a sign-in's end is saved, kept through refreshes and shared between processes", async () => {
+  const request = { verifier: "v", redirectUri: "http://localhost", state: "s" }
+  const login = await exchangeAuthorizationCode(
+    "code",
+    request,
+    tokenAnswer({ refresh_token_expires_in: 30 * 86_400 }),
+  )
+  assert.equal(daysLeft(login), 30)
+  assert.equal(daysLeft(await refreshCredential(login, tokenAnswer({}))), 30)
+
+  const storage = refreshStorage()
+  const refresh = (value: Credential.OAuth) =>
+    refreshCredential(
+      value,
+      tokenAnswer({ refresh_token_expires_in: 12 * 86_400 }),
+    )
+  const first = createCredentialRefresher({ storage, refresh })
+  const second = createCredentialRefresher({
+    storage,
+    refresh: async () => assert.fail("refreshed twice"),
+  })
+  assert.equal(daysLeft(await first.refresh(login)), 12)
+  assert.equal(daysLeft(await second.refresh(login)), 12)
+  first.dispose()
+  second.dispose()
 })
 
 test("refreshCredential preserves a non-rotated refresh token and metadata", async () => {

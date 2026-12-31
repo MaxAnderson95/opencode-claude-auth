@@ -23,7 +23,6 @@ export const LOGIN_OPTIONS = [
 export interface ReloginInput {
   credentialID: string
   fingerprint: string
-  expires: number
   loginMode: "auto" | "manual" | "local"
 }
 
@@ -32,6 +31,11 @@ export interface ReloginAttempt {
   mode: "auto" | "code"
   url: string
   instructions: string
+}
+
+export interface ReloginCommit {
+  /** The new credential, when the TUI has to save it. */
+  credential?: Credential.OAuth
 }
 
 export function credentialFingerprint(
@@ -70,10 +74,9 @@ export const ReloginRpc = {
         properties: {
           credentialID: ID,
           fingerprint: { type: "string", minLength: 64, maxLength: 64 },
-          expires: { type: "integer", minimum: 0 },
           loginMode: { enum: ["auto", "manual", "local"] },
         },
-        required: ["credentialID", "fingerprint", "expires", "loginMode"],
+        required: ["credentialID", "fingerprint", "loginMode"],
         additionalProperties: false,
       },
       output: {
@@ -97,7 +100,15 @@ export const ReloginRpc = {
       output: EMPTY,
       errors: ERRORS,
     },
-    commit: { input: ATTEMPT_INPUT, output: EMPTY, errors: ERRORS },
+    commit: {
+      input: ATTEMPT_INPUT,
+      output: {
+        type: "object",
+        properties: { credential: { type: "object" } },
+        additionalProperties: false,
+      },
+      errors: ERRORS,
+    },
     cancel: { input: ATTEMPT_INPUT, output: EMPTY, errors: ERRORS },
   },
   events: {},

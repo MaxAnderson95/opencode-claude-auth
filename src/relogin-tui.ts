@@ -1,12 +1,15 @@
 import { execFile } from "node:child_process"
 import { promisify } from "node:util"
+import type { Credential } from "@opencode/plugin"
 import type { Plugin } from "@opencode/plugin/tui"
 import {
   credentialFingerprint,
   LOGIN_OPTIONS,
   ReloginRpc,
   type ReloginAttempt,
+  type ReloginCommit,
 } from "./relogin-rpc.ts"
+import { readSignInEnd } from "./oauth.ts"
 
 export async function openBrowser(url: string) {
   const command =
@@ -59,9 +62,14 @@ function expiredAgo(expires: number, now: number) {
   return `expired ${relative.format(Math.round(hours / 24), "day")}`
 }
 
-function names(labels: string[]) {
-  if (labels.length < 3) return labels.join(" and ")
-  return `${labels.slice(0, -1).join(", ")} and ${labels.at(-1)}`
+function signInState(
+  credential: Pick<Credential.OAuth, "expires" | "metadata">,
+  now: number,
+) {
+  if (credential.expires <= now) return expiredAgo(credential.expires, now)
+  const end = readSignInEnd(credential)
+  if (end === undefined) return "signed in"
+  return `ends ${new Date(end).toLocaleDateString("en", { month: "short", day: "numeric" })}`
 }
 
 export function createReloginCommand(
@@ -116,34 +124,23 @@ export function createReloginCommand(
             "No Claude subscription accounts exist. Add one with /connect first.",
           )
         const now = Date.now()
-        const expired = accounts.filter(
-          (item) => item.value.type === "oauth" && item.value.expires <= now,
-        )
-        if (!expired.length) {
-          toast.show({
-            variant: "info",
-            message: `${names(accounts.map((item) => item.label))} ${accounts.length === 1 ? "is" : "are"} still signed in. /claude-login re-authenticates an account once its token expires.`,
-            duration: 8_000,
-          })
-          return
-        }
 
         const selected = await ask(() =>
           dialog.select({
             title: "Re-login to a Claude account",
-            options: expired.map((item) => ({
+            options: accounts.map((item) => ({
               title: item.label,
               value: item.id,
               description: item.active ? "active" : undefined,
               footer:
                 item.value.type === "oauth"
-                  ? expiredAgo(item.value.expires, now)
+                  ? signInState(item.value, now)
                   : undefined,
             })),
           }),
         )
         if (!selected) return
-        const account = expired.find((item) => item.id === selected)!
+        const account = accounts.find((item) => item.id === selected)!
         if (account.value.type !== "oauth") return
         const title = `Sign in to ${account.label}`
         const fingerprint = credentialFingerprint(account.value)
@@ -168,7 +165,6 @@ export function createReloginCommand(
           {
             credentialID: account.id,
             fingerprint,
-            expires: account.value.expires,
             loginMode,
           },
           { location },
@@ -262,7 +258,48 @@ export function createReloginCommand(
         }
         saving = true
         // Do not cancel or retry a save whose persistence outcome may be unknown.
-        await rpc.commit({ id: attempt.id }, { location })
+        const { credential } = (await rpc.commit(
+          { id: attempt.id },
+          { location },
+        )) as ReloginCommit
+        if (credential) {
+          // OpenCode has no call that changes a stored token, so the account is replaced under its own ID. A copy of
+          // the new sign-in is saved first, so that a working login exists whichever call fails.
+          const store = context.client.credential
+          const login = {
+            integrationID: current.integrationID,
+            label: current.label,
+            value: credential as typeof account.value,
+          }
+          const copyLabel = `${current.label} (new sign-in)`
+          const copy = await store.create({
+            ...login,
+            label: copyLabel,
+            activate: false,
+          })
+          try {
+            await store.remove({ credentialID: current.id })
+            await store.create({
+              ...login,
+              id: current.id,
+              activate: current.active,
+            })
+          } catch (error) {
+            if (current.active)
+              await store.activate({ credentialID: copy.id }).catch(() => {})
+            throw new Error(
+              `OpenCode couldn't replace ${current.label}, so the new sign-in is saved as "${copyLabel}". Use that one, and remove "${current.label}" if it is still listed. ${message(error)}`,
+              { cause: error },
+            )
+          }
+          await store
+            .remove({ credentialID: copy.id })
+            .catch((error: unknown) => {
+              throw new Error(
+                `Saved the new sign-in to ${current.label}. Remove its copy, "${copyLabel}", if it is still listed. ${message(error)}`,
+              )
+            })
+        }
         committed = true
         context.data.location.integration.invalidate(location)
         toast.show({
